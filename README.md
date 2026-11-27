@@ -1,6 +1,6 @@
 # PHEA → QIA
 
-Application Windows de remplacement de texte dans les fichiers `.txt` des plateaux, avec le logo EXOSENS fourni.
+Application Windows de remplacement de texte dans les fichiers `.txt` des plateaux. Elle intègre le symbole EXOSENS fourni ; la capture de la barre d’outils sert uniquement de référence visuelle et n’est pas intégrée.
 
 ## Onglet Utilisation
 

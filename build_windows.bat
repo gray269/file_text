@@ -9,7 +9,7 @@ py -m pip install -r requirements.txt pyinstaller
 if errorlevel 1 goto error
 
 echo Creation de PHEA_QIA_Converter.exe...
-py -m PyInstaller --clean --noconfirm --onefile --windowed --name PHEA_QIA_Converter --add-data "assets/exosens_wordmark.png;assets" --add-data "assets/exosens_icon.png;assets" app.py
+py -m PyInstaller --clean --noconfirm --onefile --windowed --name PHEA_QIA_Converter --add-data "assets/exosens_icon.png;assets" app.py
 if errorlevel 1 goto error
 
 echo.

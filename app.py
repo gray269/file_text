@@ -121,7 +121,7 @@ def replace_file_atomically(target: Path, contents: bytes) -> None:
 class PheaQiaApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
-        self.root.title("EXOSENS — Traitement des plateaux")
+        self.root.title("PHEA → QIA — Traitement des plateaux")
         self.root.geometry("760x470")
         self.root.resizable(False, False)
         self.root.configure(bg=COLORS["body"])
@@ -154,28 +154,25 @@ class PheaQiaApp:
         header.pack_propagate(False)
 
         try:
-            self.wordmark_image = tk.PhotoImage(file=str(resource_path("assets/exosens_wordmark.png")))
-            tk.Label(header, image=self.wordmark_image, bg=COLORS["header"], borderwidth=0).pack(
-                side="left", padx=(14, 18), pady=13
-            )
-        except tk.TclError:
-            tk.Label(
-                header,
-                text="EXOSENS",
-                bg=COLORS["header"],
-                fg=COLORS["white"],
-                font=("Segoe UI", 20, "bold"),
-            ).pack(side="left", padx=16)
-
-        try:
             self.window_icon = tk.PhotoImage(file=str(resource_path("assets/exosens_icon.png")))
+            tk.Label(header, image=self.window_icon, bg=COLORS["header"], borderwidth=0).pack(
+                side="left", padx=(14, 10), pady=12
+            )
             self.root.iconphoto(True, self.window_icon)
         except tk.TclError:
             self.window_icon = None
 
         tk.Label(
             header,
-            text="TRAITEMENT DES PLATEAUX",
+            text="PHEA → QIA",
+            bg=COLORS["header"],
+            fg=COLORS["white"],
+            font=("Segoe UI", 14, "bold"),
+        ).pack(side="left")
+
+        tk.Label(
+            header,
+            text="Traitement des plateaux",
             bg=COLORS["header"],
             fg=COLORS["white"],
             font=("Segoe UI", 10, "bold"),
@@ -332,7 +329,7 @@ class PheaQiaApp:
         footer.pack_propagate(False)
         tk.Label(
             footer,
-            text="EXOSENS  •  Traitement des plateaux",
+            text="PHEA → QIA  •  Mode application",
             bg=COLORS["header"],
             fg=COLORS["white"],
             font=("Segoe UI", 9, "bold"),
