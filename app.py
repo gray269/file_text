@@ -4,8 +4,8 @@ import codecs
 import json
 import os
 import re
-import shutil
 import stat
+import sys
 import tempfile
 import tkinter as tk
 from pathlib import Path
@@ -14,6 +14,28 @@ from tkinter import filedialog, ttk
 
 APP_NAME = "PHEA_QIA_Converter"
 MODULE_PATTERN = re.compile(r"^(P\d{3}-(?:16|18))(?:\.TXT)?$", re.IGNORECASE)
+COLORS = {
+    "header": "#064354",
+    "header_dark": "#063744",
+    "toolbar": "#4d5559",
+    "toolbar_active": "#ffffff",
+    "teal": "#006b84",
+    "teal_dark": "#00566c",
+    "body": "#d1d1d1",
+    "panel": "#f5f5f5",
+    "border": "#6b777b",
+    "text": "#102f39",
+    "muted": "#53636a",
+    "white": "#ffffff",
+    "success": "#086b4f",
+    "warning": "#9a6700",
+    "error": "#b42318",
+}
+
+
+def resource_path(relative_path: str) -> Path:
+    bundle_dir = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+    return bundle_dir / relative_path
 
 
 def settings_file() -> Path:
@@ -43,7 +65,7 @@ def save_settings(directory: str) -> None:
 
 
 def decode_text(raw: bytes) -> tuple[str, bytes, str]:
-    """Decode a text file while retaining its BOM and original encoding."""
+    """Decode text while preserving its BOM, encoding, and original line endings."""
     if raw.startswith(codecs.BOM_UTF32_LE):
         return raw[4:].decode("utf-32-le"), codecs.BOM_UTF32_LE, "utf-32-le"
     if raw.startswith(codecs.BOM_UTF32_BE):
@@ -61,7 +83,6 @@ def decode_text(raw: bytes) -> tuple[str, bytes, str]:
         try:
             return raw.decode("cp1252"), b"", "cp1252"
         except UnicodeDecodeError:
-            # Latin-1 provides a lossless fallback for otherwise unusual text files.
             return raw.decode("latin-1"), b"", "latin-1"
 
 
@@ -69,20 +90,8 @@ def encode_text(text: str, bom: bytes, encoding: str) -> bytes:
     return bom + text.encode(encoding)
 
 
-def create_backup_path(source: Path) -> Path:
-    first_choice = source.with_name(source.name + ".bak")
-    if not first_choice.exists():
-        return first_choice
-
-    index = 1
-    while True:
-        candidate = source.with_name(f"{source.name}.bak.{index}")
-        if not candidate.exists():
-            return candidate
-        index += 1
-
-
 def replace_file_atomically(target: Path, contents: bytes) -> None:
+    """Write beside the target, then replace it without leaving a backup file."""
     temporary_path: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(
@@ -107,117 +116,254 @@ def replace_file_atomically(target: Path, contents: bytes) -> None:
 class PheaQiaApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
-        self.root.title("Remplacement PHEA → QIA")
-        self.root.geometry("570x340")
+        self.root.title("EXOSENS — Remplacement PHEA / QIA")
+        self.root.geometry("820x440")
         self.root.resizable(False, False)
-        self.root.configure(bg="#f3f5f8")
+        self.root.configure(bg=COLORS["body"])
 
         style = ttk.Style(root)
         if "clam" in style.theme_names():
             style.theme_use("clam")
-        style.configure("App.TFrame", background="#f3f5f8")
-        style.configure("Card.TFrame", background="#ffffff")
-        style.configure("Title.TLabel", background="#f3f5f8", foreground="#182230", font=("Segoe UI", 17, "bold"))
-        style.configure("Subtitle.TLabel", background="#f3f5f8", foreground="#667085", font=("Segoe UI", 9))
-        style.configure("Card.TLabel", background="#ffffff", foreground="#344054", font=("Segoe UI", 10))
-        style.configure("Muted.TLabel", background="#f3f5f8", foreground="#667085", font=("Segoe UI", 9))
-        style.configure("Primary.TButton", font=("Segoe UI", 10, "bold"), padding=(12, 9), background="#176b55", foreground="#ffffff")
-        style.map("Primary.TButton", background=[("active", "#125640"), ("disabled", "#a8b7b1")], foreground=[("disabled", "#ffffff")])
-        style.configure("Settings.TButton", font=("Segoe UI", 9), padding=(4, 3))
+        style.configure(
+            "Action.TButton",
+            font=("Segoe UI", 10, "bold"),
+            padding=(14, 9),
+            background=COLORS["teal"],
+            foreground=COLORS["white"],
+        )
+        style.map(
+            "Action.TButton",
+            background=[("active", COLORS["teal_dark"])],
+            foreground=[("active", COLORS["white"])],
+        )
+        style.configure("Browse.TButton", font=("Segoe UI", 9), padding=(9, 6))
 
-        saved = load_settings()
-        self.directory_var = tk.StringVar(value=saved["directory"])
+        self.directory_var = tk.StringVar(value=load_settings()["directory"])
         self.module_var = tk.StringVar()
-        self.directory_summary_var = tk.StringVar()
-        self.directory_visible = False
 
-        self.container = ttk.Frame(root, style="App.TFrame", padding=(22, 18))
-        self.container.pack(fill="both", expand=True)
+        self._build_header()
+        self._build_menu_band()
+        self._build_main_area()
+        self._build_footer()
+        self.update_directory_label()
 
-        ttk.Label(self.container, text="Remplacement PHEA → QIA", style="Title.TLabel").pack(anchor="w")
-        ttk.Label(
-            self.container,
-            text="Modifiez le fichier texte d’un module à partir de son nom scanné.",
-            style="Subtitle.TLabel",
-        ).pack(anchor="w", pady=(3, 14))
+        if not self.directory_var.get():
+            self.show_status("Choisissez le dossier des fichiers via Fichier > Dossier source.", "warning")
+        self.root.after(120, self.module_entry.focus_set)
 
-        settings_header = ttk.Frame(self.container, style="App.TFrame")
-        settings_header.pack(fill="x", pady=(0, 8))
-        self.settings_button = ttk.Button(
-            settings_header,
-            text="Paramètres du dossier  ▾",
-            style="Settings.TButton",
-            command=self.toggle_directory_settings,
+    def _build_header(self) -> None:
+        header = tk.Frame(self.root, bg=COLORS["header"], height=62)
+        header.pack(fill="x")
+        header.pack_propagate(False)
+
+        try:
+            self.wordmark_image = tk.PhotoImage(file=str(resource_path("assets/exosens_wordmark.png")))
+            tk.Label(header, image=self.wordmark_image, bg=COLORS["header"], borderwidth=0).pack(
+                side="left", padx=(14, 18), pady=14
+            )
+        except tk.TclError:
+            tk.Label(
+                header,
+                text="EXOSENS",
+                bg=COLORS["header"],
+                fg=COLORS["white"],
+                font=("Segoe UI", 20, "bold"),
+            ).pack(side="left", padx=16)
+
+        try:
+            self.window_icon = tk.PhotoImage(file=str(resource_path("assets/exosens_icon.png")))
+            self.root.iconphoto(True, self.window_icon)
+        except tk.TclError:
+            self.window_icon = None
+
+        tk.Label(
+            header,
+            text="Remplacement PHEA / QIA",
+            bg=COLORS["header"],
+            fg=COLORS["white"],
+            font=("Segoe UI", 12, "bold"),
+        ).pack(side="right", padx=18)
+
+    def _build_menu_band(self) -> None:
+        band = tk.Frame(self.root, bg=COLORS["toolbar"], height=32)
+        band.pack(fill="x")
+        band.pack_propagate(False)
+
+        self.file_menu = tk.Menu(self.root, tearoff=False, font=("Segoe UI", 9))
+        self.file_menu.add_command(label="Choisir le dossier source…", command=self.choose_directory)
+        self.file_menu.add_separator()
+        self.file_menu.add_command(label="Quitter", command=self.root.destroy)
+
+        self.file_button = tk.Menubutton(
+            band,
+            text="Fichier",
+            menu=self.file_menu,
+            bg=COLORS["toolbar"],
+            fg=COLORS["white"],
+            activebackground="#626c70",
+            activeforeground=COLORS["white"],
+            relief="flat",
+            padx=12,
+            font=("Segoe UI", 9),
         )
-        self.settings_button.pack(side="left")
-        ttk.Label(settings_header, textvariable=self.directory_summary_var, style="Muted.TLabel").pack(
-            side="left", padx=(8, 0)
-        )
-        self.directory_var.trace_add("write", self.update_directory_summary)
-        self.update_directory_summary()
+        self.file_button.pack(side="left", fill="y")
 
-        self.settings_panel = ttk.Frame(self.container, style="App.TFrame")
-        ttk.Label(self.settings_panel, text="Dossier contenant les fichiers .txt", style="Muted.TLabel").grid(
-            row=0, column=0, sticky="w", columnspan=2, pady=(0, 4)
+        self.home_button = tk.Button(
+            band,
+            text="Accueil",
+            command=self.focus_module,
+            bg=COLORS["toolbar"],
+            fg=COLORS["white"],
+            activebackground="#626c70",
+            activeforeground=COLORS["white"],
+            relief="flat",
+            padx=12,
+            font=("Segoe UI", 9, "bold"),
+            bd=0,
         )
-        self.directory_entry = ttk.Entry(self.settings_panel, textvariable=self.directory_var, width=48)
-        self.directory_entry.grid(row=1, column=0, sticky="ew", padx=(0, 8))
-        ttk.Button(self.settings_panel, text="Parcourir…", command=self.choose_directory).grid(row=1, column=1)
-        self.settings_panel.columnconfigure(0, weight=1)
-        self.directory_entry.bind("<FocusOut>", self.persist_directory)
+        self.home_button.pack(side="left", fill="y")
+        tk.Frame(band, bg=COLORS["white"], height=2).place(x=73, rely=1.0, relwidth=0.10, anchor="sw")
 
-        self.card = ttk.Frame(self.container, style="Card.TFrame", padding=(16, 14))
-        self.card.pack(fill="x", pady=(8, 10))
-        ttk.Label(self.card, text="Nom du module", style="Card.TLabel").pack(anchor="w")
-        ttk.Label(
-            self.card,
-            text="Exemple : P204-18  (le fichier ciblé sera P204-18.txt)",
-            style="Card.TLabel",
-        ).pack(anchor="w", pady=(2, 7))
-        self.module_entry = ttk.Entry(self.card, textvariable=self.module_var, font=("Segoe UI", 12))
-        self.module_entry.pack(fill="x", ipady=5)
+    def _build_main_area(self) -> None:
+        main = tk.Frame(self.root, bg=COLORS["body"], padx=18, pady=16)
+        main.pack(fill="both", expand=True)
+
+        top = tk.Frame(main, bg=COLORS["body"])
+        top.pack(fill="x")
+
+        module_group = tk.LabelFrame(
+            top,
+            text="Module",
+            bg=COLORS["body"],
+            fg=COLORS["text"],
+            font=("Segoe UI", 9, "bold"),
+            relief="groove",
+            bd=1,
+            padx=8,
+            pady=8,
+        )
+        module_group.pack(side="left", fill="y", padx=(0, 12))
+
+        tk.Label(
+            module_group,
+            text="Numéro",
+            bg=COLORS["teal"],
+            fg=COLORS["white"],
+            width=12,
+            font=("Segoe UI", 9),
+            pady=5,
+        ).grid(row=0, column=0, sticky="ew", padx=(0, 1))
+        self.module_entry = ttk.Entry(module_group, textvariable=self.module_var, width=20, font=("Segoe UI", 11))
+        self.module_entry.grid(row=0, column=1, ipady=3, sticky="ew")
         self.module_entry.bind("<Return>", self.process)
-
-        self.process_button = ttk.Button(
-            self.container,
-            text="Remplacer PHEA par QIA",
-            style="Primary.TButton",
-            command=self.process,
+        ttk.Button(module_group, text="VALIDER", style="Action.TButton", command=self.process).grid(
+            row=0, column=2, rowspan=2, sticky="ns", padx=(10, 0)
         )
-        self.process_button.pack(fill="x")
+        tk.Label(
+            module_group,
+            text="Scanner le QR code (P204-18 ou P204-16)",
+            bg=COLORS["body"],
+            fg=COLORS["muted"],
+            font=("Segoe UI", 8),
+        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(5, 0))
+
+        source_group = tk.LabelFrame(
+            top,
+            text="Dossier source",
+            bg=COLORS["body"],
+            fg=COLORS["text"],
+            font=("Segoe UI", 9, "bold"),
+            relief="groove",
+            bd=1,
+            padx=8,
+            pady=8,
+        )
+        source_group.pack(side="left", fill="both", expand=True)
+
+        self.directory_label = tk.Label(
+            source_group,
+            text="",
+            bg=COLORS["white"],
+            fg=COLORS["text"],
+            font=("Segoe UI", 9),
+            anchor="w",
+            justify="left",
+            wraplength=370,
+            relief="sunken",
+            bd=1,
+            padx=7,
+            pady=7,
+        )
+        self.directory_label.pack(side="left", fill="both", expand=True, padx=(0, 8))
+        ttk.Button(
+            source_group,
+            text="CHOISIR…",
+            style="Browse.TButton",
+            command=self.choose_directory,
+        ).pack(side="right")
+
+        replacement = tk.LabelFrame(
+            main,
+            text="Remplacement dans le fichier texte",
+            bg=COLORS["body"],
+            fg=COLORS["text"],
+            font=("Segoe UI", 9, "bold"),
+            relief="groove",
+            bd=1,
+            padx=12,
+            pady=10,
+        )
+        replacement.pack(fill="x", pady=(14, 0))
+
+        row = tk.Frame(replacement, bg=COLORS["body"])
+        row.pack(fill="x")
+        tk.Label(row, text="Texte recherché", bg=COLORS["teal"], fg=COLORS["white"], width=18, pady=6).pack(
+            side="left"
+        )
+        tk.Label(row, text="PHEA", bg=COLORS["panel"], fg=COLORS["text"], width=14, pady=6).pack(
+            side="left", padx=(1, 18)
+        )
+        tk.Label(row, text="Texte de remplacement", bg=COLORS["teal"], fg=COLORS["white"], width=22, pady=6).pack(
+            side="left"
+        )
+        tk.Label(row, text="QIA", bg=COLORS["panel"], fg=COLORS["text"], width=14, pady=6).pack(
+            side="left", padx=(1, 0)
+        )
 
         self.status_label = tk.Label(
-            self.container,
+            main,
             text="",
-            bg="#f3f5f8",
-            fg="#667085",
+            bg=COLORS["body"],
+            fg=COLORS["muted"],
             font=("Segoe UI", 9),
             justify="left",
             anchor="w",
-            wraplength=525,
+            wraplength=760,
         )
-        self.status_label.pack(fill="x", pady=(10, 0))
+        self.status_label.pack(fill="x", pady=(12, 0))
 
-        if not self.directory_var.get():
-            self.show_status("Choisissez le dossier des fichiers dans les paramètres.", "#9a6700")
-        self.root.after(100, self.module_entry.focus_set)
+    def _build_footer(self) -> None:
+        footer = tk.Frame(self.root, bg=COLORS["header"], height=30)
+        footer.pack(fill="x", side="bottom")
+        footer.pack_propagate(False)
+        tk.Label(
+            footer,
+            text="PHEA → QIA   •   Mode application",
+            bg=COLORS["header"],
+            fg=COLORS["white"],
+            font=("Segoe UI", 9, "bold"),
+        ).pack(side="left", padx=12, pady=4)
+        tk.Label(
+            footer,
+            text="EXOSENS",
+            bg=COLORS["header"],
+            fg="#c6dce2",
+            font=("Segoe UI", 8, "bold"),
+        ).pack(side="right", padx=12, pady=4)
 
-    def update_directory_summary(self, *_args: object) -> None:
+    def update_directory_label(self) -> None:
         value = self.directory_var.get().strip()
-        if len(value) > 42:
-            value = "…" + value[-39:]
-        self.directory_summary_var.set(value if value else "Aucun dossier sélectionné")
-
-    def toggle_directory_settings(self) -> None:
-        self.directory_visible = not self.directory_visible
-        if self.directory_visible:
-            self.settings_panel.pack(fill="x", pady=(0, 8), before=self.card)
-            self.settings_button.configure(text="Paramètres du dossier  ▴")
-            self.root.geometry("570x395")
-        else:
-            self.settings_panel.pack_forget()
-            self.settings_button.configure(text="Paramètres du dossier  ▾")
-            self.root.geometry("570x340")
+        self.directory_label.configure(text=value if value else "Aucun dossier sélectionné")
 
     def choose_directory(self) -> None:
         current = self.directory_var.get().strip()
@@ -227,48 +373,50 @@ class PheaQiaApp:
             initialdir=initial_dir,
             mustexist=True,
         )
-        if selected:
-            self.directory_var.set(selected)
-            self.persist_directory()
-            self.module_entry.focus_set()
+        if not selected:
+            return
 
-    def persist_directory(self, _event: object | None = None) -> None:
+        self.directory_var.set(selected)
+        self.update_directory_label()
         try:
-            save_settings(self.directory_var.get().strip())
-        except OSError:
-            self.show_status("Impossible d’enregistrer le dossier par défaut.", "#b42318")
+            save_settings(selected)
+        except OSError as error:
+            self.show_status(f"Le dossier est sélectionné mais n’a pas pu être mémorisé : {error}", "error")
+            return
 
-    def show_status(self, message: str, color: str = "#344054") -> None:
-        self.status_label.configure(text=message, fg=color)
+        self.show_status("Dossier source enregistré pour les prochaines utilisations.", "success")
+        self.focus_module()
+
+    def focus_module(self) -> None:
+        self.module_entry.focus_set()
+        self.module_entry.selection_range(0, tk.END)
+
+    def show_status(self, message: str, kind: str = "muted") -> None:
+        self.status_label.configure(text=message, fg=COLORS.get(kind, COLORS["muted"]))
 
     def process(self, _event: object | None = None) -> None:
-        self.persist_directory()
         module_input = self.module_var.get().strip()
         match = MODULE_PATTERN.fullmatch(module_input)
         if not match:
-            self.show_status("Nom invalide. Scannez un code du type P204-18 ou P204-16.", "#b42318")
-            self.module_entry.focus_set()
-            self.module_entry.selection_range(0, tk.END)
+            self.show_status("Nom invalide. Scannez un code du type P204-18 ou P204-16.", "error")
+            self.focus_module()
             return
 
-        module_name = match.group(1).upper()
         directory_text = self.directory_var.get().strip()
         if not directory_text:
-            self.show_status("Sélectionnez d’abord le dossier des fichiers dans les paramètres.", "#b42318")
-            self.toggle_directory_settings()
+            self.show_status("Choisissez d’abord le dossier source dans le menu Fichier.", "error")
             return
 
         directory = Path(directory_text).expanduser()
         if not directory.is_dir():
-            self.show_status("Le dossier sélectionné n’existe pas ou n’est pas accessible.", "#b42318")
-            self.toggle_directory_settings()
+            self.show_status("Le dossier source n’existe pas ou n’est pas accessible.", "error")
             return
 
+        module_name = match.group(1).upper()
         target = directory / f"{module_name}.txt"
         if not target.is_file():
-            self.show_status(f"Fichier introuvable : {target.name}", "#b42318")
-            self.module_entry.focus_set()
-            self.module_entry.selection_range(0, tk.END)
+            self.show_status(f"Fichier introuvable : {target.name}", "error")
+            self.focus_module()
             return
 
         try:
@@ -278,28 +426,20 @@ class PheaQiaApp:
             if count == 0:
                 self.show_status(
                     f"Aucune occurrence « PHEA » trouvée dans {target.name}. Aucun changement effectué.",
-                    "#9a6700",
+                    "warning",
                 )
-                self.module_entry.focus_set()
-                self.module_entry.selection_range(0, tk.END)
+                self.focus_module()
                 return
 
             updated = encode_text(text.replace("PHEA", "QIA"), bom, encoding)
-            backup = create_backup_path(target)
-            shutil.copy2(target, backup)
             replace_file_atomically(target, updated)
         except (OSError, UnicodeError) as error:
-            self.show_status(f"Échec de la modification : {error}", "#b42318")
-            self.module_entry.focus_set()
-            self.module_entry.selection_range(0, tk.END)
+            self.show_status(f"Échec de la modification : {error}", "error")
+            self.focus_module()
             return
 
-        self.show_status(
-            f"Terminé : {count} occurrence(s) remplacée(s). Sauvegarde créée : {backup.name}",
-            "#176b55",
-        )
-        self.module_entry.focus_set()
-        self.module_entry.selection_range(0, tk.END)
+        self.show_status(f"Terminé : {count} occurrence(s) remplacée(s) dans {target.name}.", "success")
+        self.focus_module()
 
 
 def main() -> None:
